@@ -1,6 +1,8 @@
 package com.example.Chat.service;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -12,15 +14,20 @@ import software.amazon.awssdk.services.chime.ChimeClient;
 import software.amazon.awssdk.services.chime.model.AppInstanceUserMembershipSummary;
 import software.amazon.awssdk.services.chime.model.ChannelMembershipForAppInstanceUserSummary;
 import software.amazon.awssdk.services.chime.model.ChannelMembershipSummary;
+import software.amazon.awssdk.services.chime.model.ChannelMembershipType;
 import software.amazon.awssdk.services.chime.model.ChannelMode;
 import software.amazon.awssdk.services.chime.model.ChannelPrivacy;
 import software.amazon.awssdk.services.chime.model.ChannelSummary;
+import software.amazon.awssdk.services.chime.model.ChimeException;
+import software.amazon.awssdk.services.chime.model.CreateChannelMembershipRequest;
+import software.amazon.awssdk.services.chime.model.CreateChannelMembershipResponse;
 import software.amazon.awssdk.services.chime.model.CreateChannelRequest;
 import software.amazon.awssdk.services.chime.model.CreateChannelResponse;
 import software.amazon.awssdk.services.chime.model.DeleteChannelRequest;
 import software.amazon.awssdk.services.chime.model.ListChannelMembershipsForAppInstanceUserRequest;
 import software.amazon.awssdk.services.chime.model.ListChannelMembershipsRequest;
 import software.amazon.awssdk.services.chime.model.ListChannelsRequest;
+
 
 @Service
 public class ChannelService {
@@ -37,6 +44,8 @@ public class ChannelService {
     // 1. Create Channel
     @SuppressWarnings("deprecation")
     public String createChannel(String name, String mode, String privacy, String chimeBearerArn) {
+        System.out.println("Creating channel with name: " + name);
+        System.out.println("Mode: " + mode + ", Privacy: " + privacy + ", Chime Bearer ARN: " + chimeBearerArn);
         CreateChannelRequest request = CreateChannelRequest.builder()
                 .appInstanceArn(appInstanceArn)
                 .name(name)
@@ -46,6 +55,32 @@ public class ChannelService {
                 .build();
         CreateChannelResponse result = chimeClient.createChannel(request);
         return result.channelArn();
+    }
+
+    @SuppressWarnings("deprecation")
+    public String createChannel(String name, String mode, String privacy, String chimeBearerArn, List<String> users) {
+        String channelArn = createChannel(name, mode, privacy, chimeBearerArn);
+
+        if (users == null || users.isEmpty()) {
+            return channelArn;
+        }
+
+        // Deduplicate + avoid adding the creator again
+        Set<String> unique = new HashSet<>(users);
+        unique.removeIf(u -> u == null || u.isBlank());
+        unique.remove(chimeBearerArn);
+
+        for (String memberArn : unique) {
+            try {
+                createChannelMembership(channelArn, memberArn, chimeBearerArn);
+            } catch (ChimeException e) {
+                // safe log; continue trying the rest
+                System.err.println("[WARN] Failed to add member " + memberArn + " to " + channelArn +
+                        ": " + e.awsErrorDetails().errorMessage());
+            }
+        }
+
+        return channelArn;
     }
 
     // 2. Delete Channel
@@ -96,6 +131,8 @@ public class ChannelService {
         List<ChannelMembershipForAppInstanceUserSummary> memberships =
             chimeClient.listChannelMembershipsForAppInstanceUser(request).channelMemberships();
 
+        System.out.println("List of memberships for user " + appInstanceUserArn + "\n\n: \n\n" + memberships + "\n\n\n");
+            
         return memberships.stream().map(membership -> {
             ChannelSummary channel = membership.channelSummary();
             AppInstanceUserMembershipSummary userSummary = membership.appInstanceUserMembershipSummary();
@@ -162,5 +199,59 @@ public class ChannelService {
                 .build();
 
         return chimeClient.listChannelMemberships(request).channelMemberships();
+    }
+
+    // 6. Create or get a one-to-one channel
+    @SuppressWarnings("deprecation")
+    public String createOrGetOneToOneChannel(String inviterArn, String inviteeArn, String channelName) {
+        // Example logic: create a channel with a unique name based on the ARNs
+        CreateChannelRequest request = CreateChannelRequest.builder()
+                .appInstanceArn(appInstanceArn)
+                .name(channelName)
+                .mode(ChannelMode.RESTRICTED)
+                .privacy(ChannelPrivacy.PRIVATE)
+                .chimeBearer(inviterArn)
+                .build();
+
+        CreateChannelResponse response = chimeClient.createChannel(request);
+        // You may want to add both users to the channel here
+        // Return the ChannelSummary (fetch details if needed)
+        String mem_reponse = createChannelMembership(response.channelArn(), inviteeArn, inviterArn);
+        System.out.println("\n\n Channel membership created for invitee: " + mem_reponse);
+        System.out.println("\n\n Created one-to-one channel with ARN: " + response.channelArn());
+        System.out.println("\n\nRESPONSE: " + response);    
+        ListChannelsRequest listRequest = ListChannelsRequest.builder()
+                .appInstanceArn(appInstanceArn)
+                .chimeBearer(inviterArn)
+                .build();
+        System.out.println("\n\nListing channels for AppInstance: " + listRequest);
+        List<ChannelSummary> channels = chimeClient.listChannels(listRequest).channels();
+        System.out.println("\n\nChannels: " + channels);
+        System.out.println(channels.stream()
+                .filter(c -> c.channelArn().equals(response.channelArn()))
+                .findFirst()
+                .orElse(null));
+        return response.channelArn();    
+    }
+
+    @SuppressWarnings("deprecation")
+    public String createChannelMembership(String channelArn, String memberArn, String chimeBearerArn) {
+        try {
+            CreateChannelMembershipRequest request = CreateChannelMembershipRequest.builder()
+                    .channelArn(channelArn)
+                    .memberArn(memberArn)                 // The user you want to add
+                    .type(ChannelMembershipType.DEFAULT) // or HIDDEN
+                    .chimeBearer(chimeBearerArn)         // The user performing the action
+                    .build();
+
+            CreateChannelMembershipResponse response = chimeClient.createChannelMembership(request);
+            System.err.println("Channel membership created for: " + memberArn);
+            System.err.println("Response of createChannelMembership: " + response.toString());
+            return response.channelArn(); // Returns the ARN of the channel
+
+        } catch (ChimeException e) {
+            e.printStackTrace();
+            throw new RuntimeException("Failed to add member to channel: " + e.awsErrorDetails().errorMessage());
+        }
     }
 }

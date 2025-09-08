@@ -84,6 +84,8 @@ public class UserController {
 
         ListAppInstanceUsersResponse response = chimeClient.listAppInstanceUsers(request);
 
+        System.err.println("\n\n\nList of users: " + response.appInstanceUsers() + "\n\n\n");
+
         List<AppInstanceUserDto> users = response.appInstanceUsers().stream().map(user -> {
             AppInstanceUserDto dto = new AppInstanceUserDto();
             dto.setName(user.name());
@@ -95,6 +97,8 @@ public class UserController {
             // dto.setCreatedTimestamp(user.createdTimestamp() != null ? user.createdTimestamp().toString() : null);
             return dto;
         }).collect(Collectors.toList());
+
+        System.err.println("\n\n\nMapped users: " + users + "\n\n\n");
 
         return ResponseEntity.ok(users);
     }
